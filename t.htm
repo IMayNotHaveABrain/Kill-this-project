@@ -1,0 +1,445 @@
+
+<!DOCTYPE html>
+<html lang="pl">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Three.js</title>
+
+<style>
+    body {
+        margin: 0;
+        overflow: hidden;
+    }
+
+    canvas {
+        display: block;
+    }
+
+    .panel {
+        position: absolute;
+        padding: 10px;
+        top: 20px;
+        right: 20px;
+        width: 300px;
+		height: 300px;
+        background-color: red;
+    }
+</style>
+
+<script type="importmap">
+{
+    "imports": {
+        "three": "./three/build/three.module.js",
+        "three/addons/": "./three/examples/jsm/"
+    }
+}
+</script>
+</head>
+
+<body>
+
+<div id="panel" class="panel">
+    <label>
+        Wysokość cięcia:
+        <input type="range" id="clip_h" min="-2" max="2" step="0.15" value="2">
+    </label>
+</div>
+ 
+<script type="module">
+
+import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+import * as THREE from 'three';
+
+
+const scene = new THREE.Scene();
+
+const camera = new THREE.PerspectiveCamera( 75, window.innerWidth / window.innerHeight, 0.1, 1000 );
+
+camera.position.z = 6;
+camera.near = 0.001;
+camera.far = 1000000;
+
+const renderer = new THREE.WebGLRenderer({
+    antialias: true
+});
+
+renderer.localClippingEnabled = true;
+
+renderer.setSize(
+    window.innerWidth,
+    window.innerHeight
+);
+
+document.body.appendChild(renderer.domElement);
+
+// czworościan
+
+const geo = new THREE.BufferGeometry();
+
+const wierzcholki = new Float32Array([
+
+    -0.5,-0.5,-0.5,   0.5, 0.5,-0.5,   0.5,-0.5,-0.5,
+
+    -0.5,-0.5,-0.5,   0.5, 0.5, 0.5,   0.5, 0.5,-0.5,
+
+    -0.5,-0.5,-0.5,   0.5,-0.5,-0.5,   0.5, 0.5, 0.5,
+
+     0.5,-0.5,-0.5,   0.5, 0.5,-0.5,   0.5, 0.5, 0.5
+
+]);
+
+geo.setAttribute('position', new THREE.BufferAttribute(wierzcholki, 3));
+
+geo.computeVertexNormals();
+
+
+const clip = new THREE.Plane(
+    new THREE.Vector3(0, -1, 0),
+    2
+);
+
+const material = new THREE.MeshStandardMaterial({
+	transparent: true,
+    clippingPlanes: [clip],
+	depthTest: true,
+	depthWrite: true,
+    side: THREE.DoubleSide
+});
+
+material.onBeforeCompile = (shader) => {
+  shader.vertexShader = shader.vertexShader
+    .replace('#include <common>', '#include <common>\nattribute float instanceAlpha;\nvarying float vAlpha;')
+    .replace('#include <begin_vertex>', '#include <begin_vertex>\nvAlpha = instanceAlpha;');
+
+  shader.fragmentShader = shader.fragmentShader
+    .replace('#include <common>', '#include <common>\nvarying float vAlpha;')
+    .replace('#include <dithering_fragment>', '#include <dithering_fragment>\nif (vAlpha < 0.01) discard;\ngl_FragColor.a *= vAlpha;');
+};
+
+const boundMaterial = new THREE.MeshStandardMaterial({
+	transparent: true,
+	opacity: 0.15,
+    clippingPlanes: [clip],
+	depthTest: false,
+	depthWrite: false,
+    side: THREE.DoubleSide
+});
+
+const highlightMaterial = new THREE.MeshStandardMaterial({
+	color: 0xffaa00,
+  clippingPlanes: material.clippingPlanes
+});
+
+// podświetlenie poprzez ustawienie podświetlonego elementu w miejsce wykrytego
+const highlight = new THREE.Mesh(geo, highlightMaterial);
+highlight.visible = false;
+scene.add(highlight);
+
+
+// ==========================================
+// INSTANCJE CZWOROŚCIANÓW
+// ==========================================
+
+const N = 12;
+
+const ilosc = N * N * N * 6;
+
+const visibilityArray = new Float32Array(ilosc).fill(0);
+const alphaAttr = new THREE.InstancedBufferAttribute(visibilityArray, 1);
+
+geo.setAttribute('instanceAlpha', alphaAttr);
+
+const mesh = new THREE.InstancedMesh(
+    geo,
+    material,
+    ilosc
+);
+mesh.instanceMatrix.needsUpdate = true;
+mesh.computeBoundingSphere();
+
+
+const setColor = new THREE.Color(0x00ff00);
+const hoverColor = new THREE.Color(0xffaa00);
+const defaultColor = new THREE.Color(0xffffff);
+
+for (let i = 0; i < ilosc; i++) {
+  mesh.setColorAt(i, defaultColor);
+}
+mesh.instanceColor.needsUpdate = true;
+
+const g2 = new THREE.BoxGeometry(3,3,3);
+const boundary = new THREE.Mesh(g2, boundMaterial);
+
+
+const Object = new THREE.Group();
+Object.add(mesh);
+Object.add(boundary);
+scene.add(Object);
+mesh.computeBoundingSphere()
+
+// ==========================================
+// TRANSFORMACJE
+// ==========================================
+
+function idToCoordinates(id, N) {
+    const k = id % 6;
+    const kostka = Math.floor(id / 6);
+    const z = kostka % N;
+    const y = Math.floor(kostka / N) % N;
+    const x = Math.floor(kostka / (N * N));
+	
+    return { x, y, z, k };
+}
+
+
+function coordinatesToId(x, y, z, k, N) {
+    if ( x < 0 || x >= N ||
+        y < 0 || y >= N ||
+        z < 0 || z >= N ) return null;
+
+    return (((x * N + y) * N + z) * 6) + k;
+}
+
+
+const bazy = [
+
+    [
+        new THREE.Vector3(1,0,0),
+        new THREE.Vector3(0,1,0),
+        new THREE.Vector3(0,0,1)
+    ],
+
+    [
+        new THREE.Vector3(1,0,0),
+        new THREE.Vector3(0,0,1),
+        new THREE.Vector3(0,1,0)
+    ],
+
+    [
+        new THREE.Vector3(0,1,0),
+        new THREE.Vector3(1,0,0),
+        new THREE.Vector3(0,0,1)
+    ],
+
+    [
+        new THREE.Vector3(0,1,0),
+        new THREE.Vector3(0,0,1),
+        new THREE.Vector3(1,0,0)
+    ],
+
+    [
+        new THREE.Vector3(0,0,1),
+        new THREE.Vector3(1,0,0),
+        new THREE.Vector3(0,1,0)
+    ],
+
+    [
+        new THREE.Vector3(0,0,1),
+        new THREE.Vector3(0,1,0),
+        new THREE.Vector3(1,0,0)
+    ]
+
+];
+
+
+const macierz = new THREE.Matrix4();
+
+const skalaMat = new THREE.Matrix4();
+
+const skala = 0.25;
+
+let index = 0;
+
+
+for (let x = 0; x < N; x++) {
+
+    for (let y = 0; y < N; y++) {
+
+        for (let z = 0; z < N; z++) {
+
+            for (let k = 0; k < 6; k++) {
+
+                macierz.makeBasis(
+                    bazy[k][0],
+                    bazy[k][1],
+                    bazy[k][2]
+                );
+
+                skalaMat.makeScale(
+                    skala,
+                    skala,
+                    skala
+                );
+
+                macierz.multiply(skalaMat);
+
+                macierz.setPosition(
+                    (x - N / 2 + 0.5) * skala,
+                    (y - N / 2 + 0.5) * skala,
+                    (z - N / 2 + 0.5) * skala
+                );
+
+                mesh.setMatrixAt(index++, macierz);
+
+            }
+        }
+    }
+}
+
+mesh.instanceMatrix.needsUpdate = true;
+
+mesh.computeBoundingSphere();
+
+
+
+const tetraVertices = [
+
+    new THREE.Vector3(-0.5, -0.5, -0.5),
+
+    new THREE.Vector3( 0.5,  0.5, -0.5),
+
+    new THREE.Vector3( 0.5, -0.5, -0.5),
+
+    new THREE.Vector3( 0.5,  0.5,  0.5)
+
+];
+
+
+const edges = [
+
+    [0, 1],
+    [0, 2],
+    [0, 3],
+    [1, 2],
+    [1, 3],
+    [2, 3]
+
+];
+
+
+
+
+const clip_input = document.getElementById("clip_h");
+
+clip_input.addEventListener("input", (event) => {
+
+    clip.constant = parseFloat(event.target.value);
+
+});
+
+
+const raycaster = new THREE.Raycaster();
+
+const mouse = new THREE.Vector2();
+
+const clickedSet = new Set(); // Zapamiętujemy, które ID zostały kliknięte na stałe (po co?)
+let hoveredId = null;
+
+function getHit(ev) { // get hit idiot
+  mouse.x = (ev.clientX / window.innerWidth) * 2 - 1;
+  mouse.y = -(ev.clientY / window.innerHeight) * 2 + 1;
+
+  raycaster.setFromCamera(mouse, camera);
+  const hit = raycaster.intersectObject(mesh);
+
+  return hit.find(t => {
+    const planes = t.object.material.clippingPlanes;
+    if (!planes || planes.length === 0) return true;
+    return planes.every(plane => plane.distanceToPoint(t.point) >= 0);
+  });
+}
+
+// Najechanie myszą
+window.addEventListener('mousemove', (ev) => {
+  const vis = getHit(ev);
+  const targetId = vis ? vis.instanceId : null;
+
+  if (hoveredId !== targetId) {
+    // Zgaś poprzedni, jeśli nie był kliknięty na stałe
+    if (hoveredId !== null && !clickedSet.has(hoveredId)) {
+      alphaAttr.setX(hoveredId, 0);
+    }
+
+    hoveredId = targetId;
+
+    // Zapal nowy, jeśli nie jest jeszcze kliknięty
+    if (hoveredId !== null && !clickedSet.has(hoveredId)) { // można sprawdzać po kolorze obiektu/tablicy stanu?
+		
+		// tu rozdzielić zgaszenie elementu zapalonego i zapalenie zgaszonego
+	
+      mesh.setColorAt(hoveredId, hoverColor); 
+      mesh.instanceColor.needsUpdate = true;
+      alphaAttr.setX(hoveredId, 1);
+    }
+
+    alphaAttr.needsUpdate = true;
+  }
+});
+
+
+window.addEventListener('click', (ev) => {
+  if (ev.target !== renderer.domElement) return;
+  const vis = getHit(ev);
+
+  if (vis) {
+    clickedSet.add(vis.instanceId);
+    mesh.setColorAt(vis.instanceId, setColor); // Trwały kolor
+    alphaAttr.setX(vis.instanceId, 1);
+
+    mesh.instanceColor.needsUpdate = true;
+    alphaAttr.needsUpdate = true;
+  }
+});
+
+// maintenance
+const controls = new OrbitControls(
+    camera,
+    renderer.domElement
+);
+
+const hemi = new THREE.HemisphereLight(
+    0xffffff,
+    0x444466,
+    2.0
+);
+scene.add(hemi);
+
+const directional = new THREE.DirectionalLight(
+    0xffffff,
+    2.0
+);
+directional.position.set(5, 8, 5);
+scene.add(directional);
+
+
+window.addEventListener('resize', () => {
+
+    camera.aspect = window.innerWidth / window.innerHeight;
+    camera.updateProjectionMatrix();
+
+    renderer.setSize(
+        window.innerWidth,
+        window.innerHeight
+    );
+
+});
+
+// ==========================================
+
+function animate() {
+
+    requestAnimationFrame(animate);
+
+    controls.update();
+
+    renderer.render(scene, camera);
+
+}
+
+animate();
+
+</script>
+
+</body>
+</html>
